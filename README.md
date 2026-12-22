@@ -44,6 +44,9 @@ python bot.py
 
 أرسل `/start` في المحادثة الخاصة. جرّب درساً، ثم `/progress` لرؤية النتيجة. جرّب الاشتراك من زر الإشعارات أو `/subscribe` ثم `/stop` لإيقافها. يمكنك تصفح `/news` سواء اشتركت أم لا. حذف بيانات الدروس والاشتراك متاح عبر `/delete_my_data` مع تأكيد.
 
+
+أرسل `/videos` أو اختر «فيديوهات البرمجة الحديثة» من القائمة الرئيسية أو قائمة الدروس. يعرض الدليل آخر ثمانية فيديوهات منشورة من القناة الرسمية، مع روابط يوتيوب. تُحفظ القائمة 30 دقيقة، ويظهر رابط القناة إذا تعذّر تحميلها. يبقى درسا بايثون التفاعليان متاحين كما هما.
+
 ## ٣. اضبط النشر الآلي كل ساعة
 
 عدّل القيم التالية في `.env` على جهازك. المثال يجمع مصدراً عربياً للأخبار، ومدونة Hugging Face للأدوات، وسجل GitHub للميزات. راجع ما تنشره المصادر قبل تفعيلها، واستبدل أو أضف مصادر عند الحاجة:
@@ -51,7 +54,7 @@ python bot.py
 ```dotenv
 AUTO_NEWS=true
 NEWS_INTERVAL_MINUTES=60
-FEEDS_TREND=https://aitnews.com/feed/
+FEEDS_TREND=https://feed.infoq.com/development/news/,https://feed.infoq.com/ai-ml-data-eng/news/
 FEEDS_TOOL=https://huggingface.co/blog/feed.xml
 FEEDS_FEATURE=https://blog.github.com/changelog/feed/
 ```

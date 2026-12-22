@@ -1,4 +1,6 @@
 import json
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 import os
 import tempfile
 import time
@@ -11,6 +13,7 @@ from telegram.request import BaseRequest
 
 from auto_news import AutoNews, Item, gemini_summary, parse_feed
 from bot import ROOT, BotUI, build_application
+from channel_videos import Video
 from store import Store, load_lessons
 
 BOT = {"id": 123456, "is_bot": True, "first_name": "Test", "username": "test_pidea_bot"}
@@ -117,6 +120,24 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         await self.update(data=self.button(op="sendMessage"))
         await self.update(text="/progress")
         self.assertNotIn("1/2", self.req.last("sendMessage")["text"])
+
+    async def test_video_directory_private_and_keeps_lessons(self):
+        directory = self.ui.video_directory
+        directory.fetch = AsyncMock(return_value=(Video("abcDEFGh123", "درس تجريبي", datetime.now(timezone.utc)),))
+        before = len(self.req.calls)
+        await self.update(text="/videos", chat_type="group")
+        self.assertEqual(len(self.req.calls), before)
+        await self.update(text="/videos")
+        msg = self.req.last("sendMessage")
+        self.assertIn("درس تجريبي", msg["text"])
+        self.assertEqual(msg["reply_markup"]["inline_keyboard"][0][0]["url"], "https://www.youtube.com/watch?v=abcDEFGh123")
+        await self.update(text="/lessons")
+        menu = self.req.last("sendMessage")["reply_markup"]["inline_keyboard"]
+        self.assertEqual(sum(row[0].get("callback_data", "").startswith("open:") for row in menu), 2)
+        await self.update(data="videos")
+        self.assertIn("درس تجريبي", self.req.last("editMessageText")["text"])
+        self.assertEqual(directory.fetch.await_count, 1)
+        self.assertFalse(self.store.subscribed(STUDENT))
 
     async def test_admin_preview_and_broadcast(self):
         await self.update(text="/subscribe")

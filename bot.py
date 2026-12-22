@@ -16,6 +16,7 @@ from telegram.error import Forbidden, RetryAfter, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, filters
 
 from auto_news import AutoNews, FEED_VARS, https_url
+from channel_videos import CHANNEL_URL, VideoDirectory
 from store import Store, load_lessons
 
 ROOT = Path(__file__).resolve().parent
@@ -34,6 +35,7 @@ class BotUI:
         self.lessons = lessons
         self.admin_id = admin_id
         self.auto = auto
+        self.video_directory = VideoDirectory()
         self.worker = None
         self.manual_job = None
         self.broadcast_lock = asyncio.Lock()
@@ -44,6 +46,7 @@ class BotUI:
         rows = [[Button("📚 الدروس", callback_data="lessons"), Button("📰 آخر الأخبار", callback_data="news")]]
         if not self.store.subscribed(user_id):
             rows.append([Button("🔔 اشترك في إشعارات الأخبار", callback_data="sub")])
+        rows.append([Button("▶️ فيديوهات البرمجة الحديثة", callback_data="videos")])
         return Keyboard(rows)
 
     async def start(self, update, context):
@@ -85,12 +88,35 @@ class BotUI:
             state = self.store.progress(user_id, key, lesson["version"])
             label = "◻️" if not state else "✅" if state["phase"] == "done" else "▶️"
             rows.append([Button(f"{label} {lesson['title']}", callback_data=f"open:{key}")])
+        rows.append([Button("▶️ فيديوهات البرمجة الحديثة", callback_data="videos")])
         rows.append([Button("القائمة الرئيسية", callback_data="home")])
         return "📚 اختر درساً جديداً أو تابع درساً سابقاً.\n\n▶️ قيد التعلّم   ✅ مكتمل", Keyboard(rows)
 
     async def lesson_menu(self, update, context):
         text, keyboard = self.lessons_view(update.effective_user.id)
         await update.effective_message.reply_text(text, reply_markup=keyboard)
+
+    async def videos_view(self):
+        videos, cached = await self.video_directory.get()
+        lines = ["▶️ أحدث فيديوهات قناة البرمجة الحديثة"]
+        rows = []
+        if videos:
+            if cached:
+                lines.append("تعذّر التحديث الآن. هذه آخر قائمة محفوظة.")
+            lines.append("")
+            for number, video in enumerate(videos, 1):
+                lines.append(f"{number}. {video.title}")
+                rows.append([Button(f"▶️ مشاهدة الفيديو {number}", url=video.url)])
+        else:
+            lines.append("تعذّر تحميل قائمة الفيديوهات الآن. يمكنك فتح القناة مباشرة.")
+        rows.append([Button("افتح القناة على يوتيوب", url=CHANNEL_URL)])
+        rows.append([Button("القائمة الرئيسية", callback_data="home")])
+        return "\n".join(lines), Keyboard(rows)
+
+    async def videos(self, update, context):
+        text, buttons = await self.videos_view()
+        await update.effective_message.reply_text(text, reply_markup=buttons, link_preview_options=PREVIEWS_OFF)
+        LOG.info("Telegram video directory reply sent.")
 
     async def progress(self, update, context):
         lines = ["تقدّمك في الدروس:", ""]
@@ -153,6 +179,12 @@ class BotUI:
             await q.answer()
             text, buttons = self.lessons_view(user_id)
             await q.edit_message_text(text, reply_markup=buttons)
+            return
+        if data == "videos":
+            await q.answer()
+            text, buttons = await self.videos_view()
+            await q.edit_message_text(text, reply_markup=buttons, link_preview_options=PREVIEWS_OFF)
+            LOG.info("Telegram video directory reply sent.")
             return
         if data == "news" or data.startswith("story:"):
             await q.answer()
@@ -320,7 +352,7 @@ class BotUI:
 
     async def on_init(self, app):
         commands = [BotCommand(name, label) for name, label in (
-            ("start", "القائمة الرئيسية"), ("lessons", "الدروس التفاعلية"), ("progress", "تقدّمك ونتائجك"),
+            ("start", "القائمة الرئيسية"), ("lessons", "الدروس التفاعلية"), ("videos", "أحدث فيديوهات البرمجة الحديثة"), ("progress", "تقدّمك ونتائجك"),
             ("news", "آخر الأخبار"), ("subscribe", "اشترك في الأخبار"), ("stop", "أوقف إشعارات الأخبار"),
             ("delete_my_data", "حذف تقدّمك واشتراكك"), ("id", "عرض رقم حسابك"),
         )]
@@ -347,7 +379,7 @@ def build_application(token, ui, request=None):
         builder = builder.request(request)
     app = builder.build()
     commands = {"start": ui.start, "id": ui.whoami, "subscribe": ui.subscribe, "stop": ui.stop,
-                "delete_my_data": ui.delete_prompt, "lessons": ui.lesson_menu, "progress": ui.progress,
+                "delete_my_data": ui.delete_prompt, "lessons": ui.lesson_menu, "videos": ui.videos, "progress": ui.progress,
                 "news": ui.news, "postnews": ui.post_news}
     for name, method in commands.items():
         app.add_handler(CommandHandler(name, method, filters=filters.ChatType.PRIVATE & ~filters.UpdateType.EDITED_MESSAGE))
