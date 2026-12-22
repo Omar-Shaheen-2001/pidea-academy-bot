@@ -1,0 +1,17 @@
+[Unit]
+Description=PIDEA Academy educational Telegram bot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=pideabot
+WorkingDirectory=/opt/pidea-telegram-bot
+ExecStart=/opt/pidea-telegram-bot/.venv/bin/python /opt/pidea-telegram-bot/bot.py
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
