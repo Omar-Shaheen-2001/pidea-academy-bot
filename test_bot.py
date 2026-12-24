@@ -170,28 +170,54 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         def api(request):
             category = request.url.path[1:]
             calls.append(category)
-            xml = f'<rss><channel><item><title>{category}</title><link>https://example.com/{category}?utm_source=feed</link></item></channel></rss>'
+            titles = dict(trend='باحثون يدرسون استخدام النماذج في البرمجة', tool='إصدار أداة جديدة لكتابة الاختبارات', feature='إضافة ميزة جديدة لتوثيق الشفرة')
+            xml = f'<rss><channel><item><title>{titles[category]}</title><description>يتيح الإصدار للمطورين اختبار الشفرة على أنظمة تشغيل متعددة قبل نشرها.</description><link>https://example.com/{category}?utm_source=feed</link></item></channel></rss>'
             return httpx.Response(200, text=xml)
 
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "db.sqlite3")
             store = Store(path)
             feeds = tuple((f"https://feed.example/{c}",) for c in ("trend", "tool", "feature"))
-            auto = AutoNews(store, feeds, 3600)
+            auto = AutoNews(store, feeds, 3600, arabic_feeds=((), (), ()))
             async with httpx.AsyncClient(transport=httpx.MockTransport(api)) as client:
                 self.assertIsNone(await auto.tick(client, 0))
                 self.assertIsNone(await auto.tick(client, 3599))
                 self.assertEqual(calls, [])
-                self.assertIn("ترند تقني | trend", await auto.tick(client, 3600))
+                self.assertIn("معلومة للمبرمجين | ترند تقني", await auto.tick(client, 3600))
                 store.close()
                 store = Store(path)
-                auto = AutoNews(store, feeds, 3600)
+                auto = AutoNews(store, feeds, 3600, arabic_feeds=((), (), ()))
                 self.assertIsNone(await auto.tick(client, 3601))
-                self.assertIn("أداة للمبرمجين | tool", await auto.tick(client, 7200))
-                self.assertIn("ميزة جديدة | feature", await auto.tick(client, 10800))
+                self.assertIn("معلومة للمبرمجين | أداة للمبرمجين", await auto.tick(client, 7200))
+                self.assertIn("معلومة للمبرمجين | ميزة جديدة", await auto.tick(client, 10800))
                 self.assertIsNone(await auto.tick(client, 14400))
             self.assertEqual(calls, ["trend", "tool", "feature", "trend", "tool", "feature"])
             self.assertEqual(len(store.recent_news()), 3)
+            store.close()
+
+    async def test_english_skipped_in_favor_of_attributed_arabic(self):
+        def api(request):
+            date = 'Thu, 24 Dec 2026 08:00:00 +0000'
+            if request.url.path == '/arabic':
+                title = 'إصدار نموذج للبرمجة يدعم تشغيل الاختبارات'
+                first = 'أعلنت الشركة أن النموذج متاح الآن للمطورين ضمن نسخة تجريبية.'
+                summary = first + ' تفاصيل الأسعار وإتاحة النموذج للمستخدمين…'
+            else:
+                title, summary = 'Model for code', 'Released. English only.'
+            xml = f'<rss><channel><item><title>{title}</title><description>{summary}</description><link>https://example.com{request.url.path}</link><pubDate>{date}</pubDate></item></channel></rss>'
+            return httpx.Response(200, text=xml)
+        now = int(datetime(2026,12,24,9,tzinfo=timezone.utc).timestamp())
+        async with httpx.AsyncClient(transport=httpx.MockTransport(api)) as client:
+            store = Store(":memory:")
+            feeds = (("https://example.com/english",), (), ())
+            auto = AutoNews(store, feeds, 3600, arabic_feeds=(("https://example.com/arabic",), (), ()))
+            self.assertIsNone(await auto.tick(client, now - 3600))
+            out = await auto.tick(client, now)
+            self.assertIn('متاح الآن للمطورين ضمن نسخة تجريبية.', out)
+            self.assertIn('المصدر: https://example.com/arabic', out)
+            self.assertNotIn('تفاصيل الأسعار', out)
+            self.assertNotIn('Model for code', out)
+            self.assertIsNone(await auto.tick(client, now+3600))
             store.close()
 
     async def test_gemini_success_and_fallback(self):

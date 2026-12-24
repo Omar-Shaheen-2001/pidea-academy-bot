@@ -359,6 +359,7 @@ class BotUI:
         await app.bot.set_my_commands(commands, scope=BotCommandScopeAllPrivateChats())
         LOG.info("Telegram connection ready; bot commands installed.")
         if self.auto:
+            LOG.info("Arabic fact-based news format active.")
             self.worker = asyncio.create_task(self.auto_loop(app.bot))
 
     async def on_stop(self, app):
