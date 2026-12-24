@@ -1,6 +1,7 @@
 import json
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
+from types import SimpleNamespace
 import os
 import tempfile
 import time
@@ -9,10 +10,11 @@ from pathlib import Path
 
 import httpx
 from telegram import Update
+from telegram.error import NetworkError
 from telegram.request import BaseRequest
 
 from auto_news import AutoNews, Item, gemini_summary, parse_feed
-from bot import ROOT, BotUI, build_application
+from bot import ROOT, BotUI, build_application, channel_id_from_env
 from channel_videos import Video
 from store import Store, load_lessons
 
@@ -138,6 +140,36 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("درس تجريبي", self.req.last("editMessageText")["text"])
         self.assertEqual(directory.fetch.await_count, 1)
         self.assertFalse(self.store.subscribed(STUDENT))
+
+    async def test_channel_posts_only_to_verified_destination(self):
+        dest = channel_id_from_env('-1001234567890')
+        self.assertIsNone(channel_id_from_env(''))
+        for invalid in ('@username', '12345', '-1000000000000', '-9900000000000000'):
+            with self.assertRaises(ValueError):
+                channel_id_from_env(invalid)
+        self.ui.news_channel_id = dest
+        self.ui.broadcast = AsyncMock()
+        chat = SimpleNamespace(id=dest, type='channel')
+        member = SimpleNamespace(status='administrator', can_post_messages=True)
+        bot = SimpleNamespace(id=123456, get_chat=AsyncMock(return_value=chat),
+                              get_chat_member=AsyncMock(return_value=member), send_message=AsyncMock())
+        await self.ui.deliver_scheduled(bot, 'معلومة عربية')
+        self.assertEqual(bot.send_message.await_args.args, (dest, 'معلومة عربية'))
+        bot.get_chat_member.assert_awaited_once_with(dest, bot.id)
+        self.ui.broadcast.assert_awaited_once_with(bot, 'معلومة عربية')
+        bot.send_message.reset_mock()
+        chat.type = 'supergroup'
+        await self.ui.deliver_scheduled(bot, 'لا ترسل لمجموعة')
+        bot.send_message.assert_not_awaited()
+        chat.type = 'channel'
+        member.can_post_messages = False
+        await self.ui.deliver_scheduled(bot, 'لا إذن للنشر')
+        bot.send_message.assert_not_awaited()
+        member.can_post_messages = True
+        bot.send_message.side_effect = NetworkError('unknown outcome')
+        await self.ui.deliver_scheduled(bot, 'لا تعِد الإرسال')
+        bot.send_message.assert_awaited_once()
+        self.assertEqual(self.ui.broadcast.await_count, 4)
 
     async def test_admin_preview_and_broadcast(self):
         await self.update(text="/subscribe")

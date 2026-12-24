@@ -29,12 +29,24 @@ def markup(*rows):
     return Keyboard(rows)
 
 
+def channel_id_from_env(raw):
+    if not raw:
+        return None
+    if not re.fullmatch(r"-[0-9]{13,16}", raw):
+        raise ValueError("PIDEA_NEWS_CHANNEL_ID must be a verified numeric Telegram channel ID")
+    chat_id = int(raw)
+    if not -(2**52) < chat_id < -1_000_000_000_000:
+        raise ValueError("PIDEA_NEWS_CHANNEL_ID must be a verified numeric Telegram channel ID")
+    return chat_id
+
+
 class BotUI:
-    def __init__(self, store, lessons, admin_id=None, auto=None):
+    def __init__(self, store, lessons, admin_id=None, auto=None, news_channel_id=None):
         self.store = store
         self.lessons = lessons
         self.admin_id = admin_id
         self.auto = auto
+        self.news_channel_id = news_channel_id
         self.video_directory = VideoDirectory()
         self.worker = None
         self.manual_job = None
@@ -334,6 +346,38 @@ class BotUI:
         LOG.info("Broadcast done: %s sent, %s skipped by Telegram", sent, failed)
         return sent, failed
 
+    async def channel_ready(self, bot):
+        if self.news_channel_id is None:
+            return False
+        try:
+            chat = await bot.get_chat(self.news_channel_id)
+            if chat.id != self.news_channel_id or chat.type != 'channel':
+                LOG.warning("Configured news destination is not the verified channel.")
+                return False
+            membership = await bot.get_chat_member(self.news_channel_id, bot.id)
+            if membership.status != 'administrator' or not getattr(membership, 'can_post_messages', False):
+                LOG.warning("No permission to post in the configured news channel.")
+                return False
+            return True
+        except TelegramError as exc:
+            LOG.warning("Configured news channel check failed (%s).", type(exc).__name__)
+            return False
+
+    async def post_channel_news(self, bot, body):
+        if not await self.channel_ready(bot):
+            return
+        try:
+            await bot.send_message(self.news_channel_id, body, link_preview_options=PREVIEWS_OFF)
+            LOG.info("Scheduled Arabic news posted to the configured channel.")
+        except TelegramError as exc:
+            # Do not retry after an ambiguous outcome and risk a duplicate post.
+            LOG.warning("Scheduled news channel send not confirmed (%s).", type(exc).__name__)
+
+    async def deliver_scheduled(self, bot, body):
+        if self.news_channel_id is not None:
+            await self.post_channel_news(bot, body)
+        await self.broadcast(bot, body)
+
     async def auto_loop(self, bot):
         schedule_logged = False
         async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
@@ -345,7 +389,7 @@ class BotUI:
                                  datetime.fromtimestamp(next_at, timezone.utc).isoformat())
                         schedule_logged = True
                     if body:
-                        await self.broadcast(bot, body)
+                        await self.deliver_scheduled(bot, body)
                 except Exception as exc:
                     LOG.error("Auto-news check failed (%s)", type(exc).__name__)
                 await asyncio.sleep(15)
@@ -360,6 +404,8 @@ class BotUI:
         LOG.info("Telegram connection ready; bot commands installed.")
         if self.auto:
             LOG.info("Arabic fact-based news format active.")
+            if self.news_channel_id is not None and await self.channel_ready(app.bot):
+                LOG.info("Scheduled news channel is verified and ready.")
             self.worker = asyncio.create_task(self.auto_loop(app.bot))
 
     async def on_stop(self, app):
@@ -417,14 +463,17 @@ def main():
         if not re.fullmatch(r"[a-zA-Z0-9._-]{1,100}", model):
             raise SystemExit("GEMINI_MODEL must be a Gemini model ID, without a URL.")
     try:
+        news_channel_id = channel_id_from_env(os.getenv('PIDEA_NEWS_CHANNEL_ID', '').strip())
         lessons = load_lessons(ROOT / "lessons.json")
-    except (ValueError, OSError) as exc:
-        raise SystemExit(f"Check lessons.json: {exc}") from None
+    except ValueError as exc:
+        raise SystemExit(f"Check bot configuration: {exc}") from None
+    except OSError:
+        raise SystemExit("Could not read lessons.json.") from None
     db = Path(os.getenv("DB_PATH", "bot.sqlite3"))
     store = Store(str(ROOT / db))
     try:
         auto = AutoNews(store, feeds, interval, os.getenv("GEMINI_API_KEY", "").strip(), model) if feeds else None
-        ui = BotUI(store, lessons, int(admin) if admin else None, auto)
+        ui = BotUI(store, lessons, int(admin) if admin else None, auto, news_channel_id)
         app = build_application(token, ui)
         LOG.info("Starting PIDEA bot; auto-news: %s; admin configured: %s", bool(auto), bool(admin))
         app.run_polling(allowed_updates=[Update.MESSAGE, Update.CALLBACK_QUERY], drop_pending_updates=False)
